@@ -126,6 +126,82 @@ def leer_url(url):
     return motor.leer_url(url)
 
 
+def lectura_animada(texto, del_corpus, r):
+    """Probabilidad acumulada a medida que aparecen las palabras del texto, como animación de Plotly."""
+    aportes = r["aportes"]
+    presentes = aportes[aportes["en_el_texto"]].set_index("palabra")["aporte"]
+    ausentes = aportes.loc[~aportes["en_el_texto"], "aporte"].sum()
+    pasos, vistas, pos = [], set(), 0
+    for trozo in texto.split():
+        pos += 1
+        for clave in motor.limpiar(trozo if del_corpus else motor.como_el_corpus(trozo)).split():
+            if clave in presentes.index and clave not in vistas:
+                vistas.add(clave)
+                visible = bonita(clave) if clave in NOMBRE_ESPECIAL else (trozo.strip(".,;:\"“”«»()¿?¡!'…-") or clave)
+                pasos.append((pos, visible, presentes[clave]))
+    sin_ubicar = presentes[~presentes.index.isin(vistas)].sum()      # por si alguna palabra no se ubicó (no debería)
+    fin = pos + max(3, int(pos * 0.05))
+    x = [0] + [s[0] for s in pasos] + [fin]
+    etiquetas = ["punto de partida"] + [s[1] for s in pasos] + ["lo que no dice"]
+    deltas = [r["inicio"]] + [s[2] for s in pasos] + [ausentes + sin_ubicar]
+    y = np.cumsum(deltas) * 100
+    n = len(x)
+
+    def zona(v):
+        return VERDADERA if v < motor.UMBRAL_BAJO * 100 else VERIFICAR if v < motor.UMBRAL_ALTO * 100 else FALSA
+
+    def rotulo(i):
+        if i == 0:
+            return f"<b>punto de partida: {coma(y[0])} %</b>"
+        signo = "+" if deltas[i] >= 0 else "−"
+        return f"<b>«{etiquetas[i]}»</b> {signo}{coma(abs(deltas[i]) * 100, 2)} → <b>{coma(y[i])} %</b>"
+
+    def texto_punto(i):
+        lado = "top right" if x[i] < 0.6 * fin else "top left"
+        return dict(x=[x[i]], y=[y[i]], text=[rotulo(i)], textposition=lado, textfont=dict(size=14, color=zona(y[i])))
+
+    datos = np.column_stack([etiquetas, np.round(np.array(deltas) * 100, 2)])
+    lo = max(0, min(y.min(), 40) - 6)
+    hi = min(100, max(y.max(), 57.5) + 6)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=x, y=y, mode="lines", line=dict(color="#D5D9DE", width=2, shape="hv"),
+                             hoverinfo="skip", showlegend=False))                                     # el camino completo, tenue
+    fig.add_trace(go.Scatter(x=x[:1], y=y[:1], mode="lines", line=dict(color=TINTA, width=2.5, shape="hv"),
+                             customdata=datos[:1], showlegend=False,
+                             hovertemplate="%{customdata[0]}<br>aporte %{customdata[1]} puntos<br>probabilidad %{y:.1f} %<extra></extra>"))
+    fig.add_trace(go.Scatter(x=x[:1], y=y[:1], mode="markers", marker=dict(size=16, color=zona(y[0]), line=dict(width=2, color="white")),
+                             hoverinfo="skip", showlegend=False))
+    fig.add_trace(go.Scatter(mode="text", hoverinfo="skip", showlegend=False, cliponaxis=False, **texto_punto(0)))
+    for y0, y1, color in [(0, 40, "rgba(31,111,139,0.08)"), (40, 57.5, "rgba(224,159,62,0.14)"), (57.5, 100, "rgba(200,16,46,0.08)")]:
+        fig.add_hrect(y0=y0, y1=y1, fillcolor=color, line_width=0, layer="below")
+    franjas = [dict(text=nombre, x=1.01, xref="paper", y=(a + b) / 2, yref="y", showarrow=False, xanchor="left",
+                    font=dict(size=12, color=color))
+               for nombre, a, b, color in [("etiquetar", lo, 40, VERDADERA), ("verificar", 40, 57.5, "#B8741A"),
+                                           ("bloquear", 57.5, hi, FALSA)]]
+    final = dict(text=f"final: <b>{coma(y[-1])} %</b>", x=x[-1], y=y[-1], showarrow=True, arrowhead=0, ax=0, ay=-30,
+                 font=dict(size=12, color=zona(y[-1])))
+    cuadros = sorted(set(np.linspace(1, n, min(n, 110)).round().astype(int)))
+    fig.frames = [go.Frame(name=str(k), traces=[1, 2, 3],
+                           data=[go.Scatter(x=x[:k], y=y[:k], customdata=datos[:k]),
+                                 go.Scatter(x=[x[k - 1]], y=[y[k - 1]], marker=dict(color=zona(y[k - 1]))),
+                                 go.Scatter(**texto_punto(k - 1))]) for k in cuadros]
+    reproducir = dict(frame=dict(duration=140, redraw=False), fromcurrent=True, transition=dict(duration=0))
+    fig.update_layout(
+        annotations=franjas, xaxis=dict(title="posición en el texto (palabra n.º)", range=[-2, fin + 2]),
+        yaxis=dict(title="probabilidad de ser falsa (%)", range=[lo, hi]),
+        updatemenus=[dict(type="buttons", direction="left", x=0, y=-0.2, xanchor="left", yanchor="top", showactive=False,
+                          buttons=[dict(label="▶ Leer", method="animate", args=[None, reproducir]),
+                                   dict(label="❚❚ Pausa", method="animate",
+                                        args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate")])])],
+        sliders=[dict(active=0, x=0.17, y=-0.17, len=0.83, xanchor="left", yanchor="top", ticklen=0,
+                      font=dict(size=1, color="rgba(0,0,0,0)"), currentvalue=dict(visible=False),
+                      steps=[dict(method="animate", label=str(k),
+                                  args=[[str(k)], dict(frame=dict(duration=0, redraw=False), mode="immediate")]) for k in cuadros])])
+    fig = estilo_figura(fig, 520)
+    fig.update_layout(margin=dict(l=10, r=80, t=40, b=110))
+    return fig
+
+
 # ================================================================== barra lateral
 st.sidebar.title("Noticias falsas")
 st.sidebar.caption("Spanish Fake News Corpus · 1.539 noticias en español")
@@ -538,33 +614,43 @@ elif fase.startswith("2"):
         if len(r["limpio"].split()) < 80:
             st.warning("El texto es corto: con pocas palabras la predicción es poco confiable.")
 
-        st.subheader("¿Qué palabras pesaron más?")
         aportes = r["aportes"].copy()
-        k = st.slider("Palabras en la cascada", 6, 25, 12)
-        top = aportes.head(k).iloc[::-1]
-        resto = aportes["aporte"].sum() - top["aporte"].sum()
-        nombres = ["punto de partida"] + [bonita(w) if e else f"sin «{bonita(w)}»" for w, e in zip(top["palabra"], top["en_el_texto"])] \
-                  + ["el resto de palabras", "probabilidad final"]
-        valores = [r["inicio"]] + list(top["aporte"]) + [resto, p]
-        fig = go.Figure(go.Waterfall(orientation="h", y=nombres, x=[v * 100 for v in valores],
-                                     measure=["absolute"] + ["relative"] * (len(top) + 1) + ["total"],
-                                     increasing=dict(marker=dict(color=FALSA)), decreasing=dict(marker=dict(color=VERDADERA)),
-                                     totals=dict(marker=dict(color=TINTA)), connector=dict(line=dict(color="#C9CED6")),
-                                     text=[f"{v * 100:+.1f}".replace(".", ",") if 0 < i < len(valores) - 1 else f"{coma(v * 100)} %"
-                                           for i, v in enumerate(valores)], textposition="outside",
-                                     hovertemplate="%{y}: %{x:.1f}<extra></extra>"))
-        acumulado = np.cumsum([r["inicio"]] + list(top["aporte"]) + [resto]) * 100
-        bajo_x, alto_x = max(0, min(acumulado.min(), p * 100) - 8), min(100, max(acumulado.max(), p * 100) + 8)
-        fig.update_layout(xaxis_title="probabilidad de ser falsa (%)", yaxis=dict(autorange="reversed"), showlegend=False,
-                          xaxis_range=[bajo_x, alto_x])
-        st.plotly_chart(estilo_figura(fig, 34 * (k + 3) + 120), width="stretch")
-        st.caption("Las barras del punto de partida y de la probabilidad final empiezan en 0; el eje está recortado para ver mejor los aportes.")
-        st.markdown("<div class='nota'>Cómo leerla: el bosque arranca en el punto de partida (la proporción de falsas en el "
-                    "entrenamiento) y cada palabra mueve la probabilidad. <span style='color:#C8102E'><b>Rojo</b></span>: empuja hacia "
-                    "falsa. <span style='color:#1F6F8B'><b>Azul</b></span>: empuja hacia verdadera. «sin …» significa que la "
-                    "<b>ausencia</b> de esa palabra también cuenta: por ejemplo, una noticia sin cifras se parece más a una falsa. "
-                    "Los aportes suman exactamente la probabilidad final (descomposición de Saabas sobre los 500 árboles).</div>",
-                    unsafe_allow_html=True)
+        st.subheader("La lectura, palabra por palabra")
+        st.caption("Pulsa ▶ para ver cómo cambia la probabilidad a medida que el modelo «lee» la noticia. "
+                   "También puedes arrastrar el control de abajo.")
+        st.plotly_chart(lectura_animada(texto, del_corpus, r), width="stretch")
+        st.markdown(
+            "<div class='nota'><b>Cómo leerla.</b> Antes de leer, la probabilidad es el <b>punto de partida</b>: la proporción de "
+            f"falsas en los datos con que se entrenaron los árboles ({coma(r['inicio'] * 100)} %, porque el corpus está equilibrado). "
+            "Cada palabra con peso la sube (hacia falsa) o la baja (hacia verdadera). Al final se suma <b>lo que la noticia no dice</b>: "
+            "palabras ausentes que también pesan, como no citar cifras. El último punto es la <b>probabilidad final</b>. Las franjas son la "
+            "regla del cuaderno: azul = etiquetar, naranja = verificar, roja = bloquear.<br><br>"
+            "<b>Ojo:</b> el modelo no lee en orden; ve la noticia como una bolsa de palabras. Para contarlo como una lectura, cada palabra "
+            "suma su aporte total en el lugar donde aparece por primera vez. El camino depende de ese orden, pero el punto final no: "
+            "los aportes suman exactamente la probabilidad del bosque (descomposición de Saabas sobre los 500 árboles).</div>",
+            unsafe_allow_html=True)
+
+        with st.expander("Ver los aportes ordenados de mayor a menor (cascada)"):
+            k = st.slider("Palabras en la cascada", 6, 25, 12)
+            top = aportes.head(k).iloc[::-1]
+            resto = aportes["aporte"].sum() - top["aporte"].sum()
+            nombres = ["punto de partida"] + [bonita(w) if e else f"sin «{bonita(w)}»" for w, e in zip(top["palabra"], top["en_el_texto"])] \
+                      + ["el resto de palabras", "probabilidad final"]
+            valores = [r["inicio"]] + list(top["aporte"]) + [resto, p]
+            fig = go.Figure(go.Waterfall(orientation="h", y=nombres, x=[v * 100 for v in valores],
+                                         measure=["absolute"] + ["relative"] * (len(top) + 1) + ["total"],
+                                         increasing=dict(marker=dict(color=FALSA)), decreasing=dict(marker=dict(color=VERDADERA)),
+                                         totals=dict(marker=dict(color=TINTA)), connector=dict(line=dict(color="#C9CED6")),
+                                         text=[f"{v * 100:+.1f}".replace(".", ",") if 0 < i < len(valores) - 1 else f"{coma(v * 100)} %"
+                                               for i, v in enumerate(valores)], textposition="outside",
+                                         hovertemplate="%{y}: %{x:.1f}<extra></extra>"))
+            acumulado = np.cumsum([r["inicio"]] + list(top["aporte"]) + [resto]) * 100
+            bajo_x, alto_x = max(0, min(acumulado.min(), p * 100) - 8), min(100, max(acumulado.max(), p * 100) + 8)
+            fig.update_layout(xaxis_title="probabilidad de ser falsa (%)", yaxis=dict(autorange="reversed"), showlegend=False,
+                              xaxis_range=[bajo_x, alto_x])
+            st.plotly_chart(estilo_figura(fig, 34 * (k + 3) + 120), width="stretch")
+            st.caption("Aquí las palabras van ordenadas por el tamaño de su aporte, no por su lugar en el texto. «sin …» = palabra "
+                       "ausente que también pesa. Las barras del inicio y del final empiezan en 0; el eje está recortado.")
 
         st.subheader("La noticia, coloreada por el modelo")
         presentes = aportes[aportes["en_el_texto"]].set_index("palabra")["aporte"]
