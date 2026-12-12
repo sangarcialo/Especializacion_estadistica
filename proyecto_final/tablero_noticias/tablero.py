@@ -158,47 +158,69 @@ def lectura_animada(texto, del_corpus, r):
 
     def texto_punto(i):
         lado = "top right" if x[i] < 0.6 * fin else "top left"
-        return dict(x=[x[i]], y=[y[i]], text=[rotulo(i)], textposition=lado, textfont=dict(size=14, color=zona(y[i])))
+        return dict(x=[x[i]], y=[y[i]], text=[rotulo(i)], textposition=lado, textfont=dict(size=14, color=TINTA))
 
     datos = np.column_stack([etiquetas, np.round(np.array(deltas) * 100, 2)])
     lo = max(0, min(y.min(), 40) - 6)
     hi = min(100, max(y.max(), 57.5) + 6)
+    bandas = [("ETIQUETAR", lo, 40, (31, 111, 139), VERDADERA), ("VERIFICAR", 40, 57.5, (224, 159, 62), "#B8741A"),
+              ("BLOQUEAR", 57.5, hi, (200, 16, 46), FALSA)]
+
+    def activa(v):
+        return 0 if v < 40 else 1 if v < 57.5 else 2
+
+    def fondo(i):
+        """Las tres franjas; la de la decisión parcial se enciende."""
+        a = activa(y[i])
+        formas = [dict(type="rect", xref="paper", x0=0, x1=1, yref="y", y0=y0, y1=y1, layer="below", line_width=0,
+                       fillcolor=f"rgba({r_},{g_},{b_},{0.42 if k == a else 0.07})")
+                  for k, (_, y0, y1, (r_, g_, b_), _) in enumerate(bandas)]
+        formas += [dict(type="line", xref="paper", x0=0, x1=1, yref="y", y0=u, y1=u, line=dict(color="#9AA3AE", width=1, dash="dot"))
+                   for u in (40, 57.5)]
+        return formas
+
+    def notas(i):
+        """Nombres de las franjas (la activa en negrita) y la tarjeta con el resultado parcial."""
+        a = activa(y[i])
+        nombres = [dict(text=f"<b>{nombre}</b>" if k == a else nombre.lower(), x=1.01, xref="paper", y=(y0 + y1) / 2, yref="y",
+                        showarrow=False, xanchor="left", font=dict(size=14 if k == a else 11, color=color if k == a else "#9AA3AE"))
+                   for k, (nombre, y0, y1, _, color) in enumerate(bandas)]
+        progreso = "antes de leer" if i == 0 else ("después de leer todo" if i == n - 1 else f"palabra {x[i]} de {pos}")
+        tarjeta = dict(text=f"<b>{bandas[a][0]}</b>   {coma(y[i])} %   <span style='font-size:13px'>· {progreso}</span>",
+                       x=0, xref="paper", y=1.04, yref="paper", xanchor="left", yanchor="bottom", showarrow=False,
+                       font=dict(size=22, color="white"), bgcolor=bandas[a][4] if a != 1 else VERIFICAR, borderpad=10,
+                       bordercolor="white", borderwidth=0)
+        return nombres + [tarjeta]
+
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=x, y=y, mode="lines", line=dict(color="#D5D9DE", width=2, shape="hv"),
+    fig.add_trace(go.Scatter(x=x, y=y, mode="lines", line=dict(color="rgba(31,35,40,0.18)", width=2, shape="hv"),
                              hoverinfo="skip", showlegend=False))                                     # el camino completo, tenue
-    fig.add_trace(go.Scatter(x=x[:1], y=y[:1], mode="lines", line=dict(color=TINTA, width=2.5, shape="hv"),
+    fig.add_trace(go.Scatter(x=x[:1], y=y[:1], mode="lines", line=dict(color=TINTA, width=3, shape="hv"),
                              customdata=datos[:1], showlegend=False,
                              hovertemplate="%{customdata[0]}<br>aporte %{customdata[1]} puntos<br>probabilidad %{y:.1f} %<extra></extra>"))
-    fig.add_trace(go.Scatter(x=x[:1], y=y[:1], mode="markers", marker=dict(size=16, color=zona(y[0]), line=dict(width=2, color="white")),
+    fig.add_trace(go.Scatter(x=x[:1], y=y[:1], mode="markers", marker=dict(size=18, color=zona(y[0]), line=dict(width=3, color="white")),
                              hoverinfo="skip", showlegend=False))
     fig.add_trace(go.Scatter(mode="text", hoverinfo="skip", showlegend=False, cliponaxis=False, **texto_punto(0)))
-    for y0, y1, color in [(0, 40, "rgba(31,111,139,0.08)"), (40, 57.5, "rgba(224,159,62,0.14)"), (57.5, 100, "rgba(200,16,46,0.08)")]:
-        fig.add_hrect(y0=y0, y1=y1, fillcolor=color, line_width=0, layer="below")
-    franjas = [dict(text=nombre, x=1.01, xref="paper", y=(a + b) / 2, yref="y", showarrow=False, xanchor="left",
-                    font=dict(size=12, color=color))
-               for nombre, a, b, color in [("etiquetar", lo, 40, VERDADERA), ("verificar", 40, 57.5, "#B8741A"),
-                                           ("bloquear", 57.5, hi, FALSA)]]
-    final = dict(text=f"final: <b>{coma(y[-1])} %</b>", x=x[-1], y=y[-1], showarrow=True, arrowhead=0, ax=0, ay=-30,
-                 font=dict(size=12, color=zona(y[-1])))
     cuadros = sorted(set(np.linspace(1, n, min(n, 110)).round().astype(int)))
     fig.frames = [go.Frame(name=str(k), traces=[1, 2, 3],
                            data=[go.Scatter(x=x[:k], y=y[:k], customdata=datos[:k]),
                                  go.Scatter(x=[x[k - 1]], y=[y[k - 1]], marker=dict(color=zona(y[k - 1]))),
-                                 go.Scatter(**texto_punto(k - 1))]) for k in cuadros]
-    reproducir = dict(frame=dict(duration=140, redraw=False), fromcurrent=True, transition=dict(duration=0))
+                                 go.Scatter(**texto_punto(k - 1))],
+                           layout=go.Layout(shapes=fondo(k - 1), annotations=notas(k - 1))) for k in cuadros]
+    reproducir = dict(frame=dict(duration=160, redraw=True), fromcurrent=True, transition=dict(duration=0))
     fig.update_layout(
-        annotations=franjas, xaxis=dict(title="posición en el texto (palabra n.º)", range=[-2, fin + 2]),
+        shapes=fondo(0), annotations=notas(0), xaxis=dict(title="posición en el texto (palabra n.º)", range=[-2, fin + 2]),
         yaxis=dict(title="probabilidad de ser falsa (%)", range=[lo, hi]),
         updatemenus=[dict(type="buttons", direction="left", x=0, y=-0.2, xanchor="left", yanchor="top", showactive=False,
                           buttons=[dict(label="▶ Leer", method="animate", args=[None, reproducir]),
                                    dict(label="❚❚ Pausa", method="animate",
-                                        args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate")])])],
+                                        args=[[None], dict(frame=dict(duration=0, redraw=True), mode="immediate")])])],
         sliders=[dict(active=0, x=0.17, y=-0.17, len=0.83, xanchor="left", yanchor="top", ticklen=0,
                       font=dict(size=1, color="rgba(0,0,0,0)"), currentvalue=dict(visible=False),
                       steps=[dict(method="animate", label=str(k),
-                                  args=[[str(k)], dict(frame=dict(duration=0, redraw=False), mode="immediate")]) for k in cuadros])])
-    fig = estilo_figura(fig, 520)
-    fig.update_layout(margin=dict(l=10, r=80, t=40, b=110))
+                                  args=[[str(k)], dict(frame=dict(duration=0, redraw=True), mode="immediate")]) for k in cuadros])])
+    fig = estilo_figura(fig, 560)
+    fig.update_layout(margin=dict(l=10, r=95, t=80, b=110))
     return fig
 
 
