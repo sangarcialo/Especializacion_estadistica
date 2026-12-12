@@ -9,7 +9,7 @@ Clasificar noticias en español como verdaderas o falsas y convertir la probabil
 | Archivo | Qué es |
 |---|---|
 | [p06_noticias_falsas.ipynb](p06_noticias_falsas.ipynb) | El cuaderno completo: datos, limpieza, preprocesamiento del texto, TF-IDF, tres modelos contra una línea base, explicación y regla de decisión. |
-| [tablero_noticias/](tablero_noticias/) | El tablero en Streamlit: deja mover los umbrales y los costos de la regla. |
+| [tablero_noticias/](tablero_noticias/) | El tablero en Streamlit, en dos fases: **explorar** las palabras (nubes, connotación, mapas en 2D y 3D con PCA, palabras vecinas, estilo) y **clasificar** una noticia nueva por URL o texto, con las palabras que más pesaron en la decisión. |
 | [presentacion_noticias_falsas.pptx](presentacion_noticias_falsas.pptx) | Las 10 diapositivas de la sustentación. |
 
 **Tablero desplegado:** _(pegar aquí el enlace de share.streamlit.io)_
@@ -29,7 +29,7 @@ pip install pandas numpy matplotlib scikit-learn scipy openpyxl
 jupyter nbconvert --to notebook --execute p06_noticias_falsas.ipynb
 ```
 
-La última celda guarda `tablero_noticias/datos_tablero.csv`. Para ver el tablero:
+La última celda guarda `tablero_noticias/datos/corpus.csv.gz`, el corpus limpio. El tablero vuelve a entrenar con él el mismo modelo del cuaderno (código en `tablero_noticias/motor.py`). Para verlo:
 
 ```bash
 cd tablero_noticias

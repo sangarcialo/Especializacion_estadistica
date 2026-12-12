@@ -1,84 +1,538 @@
 """Tablero del proyecto final: Noticias falsas.
 
+Dos fases:
+  1. Explorar (descriptiva): cómo se comportan las palabras en noticias verdaderas y falsas.
+  2. Clasificar (predictiva): el modelo del cuaderno clasifica una noticia nueva y muestra por qué.
+
 Para verlo en tu computador:   streamlit run tablero.py
-El tablero no descarga ni modela nada. Lee `datos_tablero.csv`, que guarda la última celda
-del cuaderno p06_noticias_falsas.ipynb: una fila por noticia del archivo de prueba, con su
-tema, su realidad (verdadera o falsa) y la probabilidad de ser falsa que le dio el modelo.
-Aquí se aplica la regla de tres salidas con los umbrales y costos que escoja quien decide.
+Lee datos/corpus.csv.gz, que guarda la última celda del cuaderno p06_noticias_falsas.ipynb, y vuelve
+a entrenar el mismo modelo con el mismo código (motor.py). No necesita nada más.
 """
+import html
+import re
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
-TITULO = "Noticias falsas: ¿bloquear, etiquetar o verificar?"
-PARA_QUIEN = "Para la jefa de verificación del medio. Datos: las 572 noticias del archivo de prueba."
-DECISION = [
-    "Qué recomiendo: aplicar el bosque aleatorio con tres salidas: etiquetar si p < 0,40, "
-    "mandar al verificador si 0,40 ≤ p < 0,575 y bloquear si p ≥ 0,575.",
-    "Por qué: le gana a la regla del largo (71,9 % contra 63,8 % de exactitud en prueba) "
-    "y baja el costo de 500 a 128 por cada 100 noticias.",
-    "Qué tan seguro estoy y qué lo cambiaría: moderadamente: en prueba el acierto cae de 80,4 % "
-    "a 71,9 % y el 39,7 % iría al verificador; reentrenar con noticias recientes verificadas lo cambiaría.",
-]
-FUENTE = "Spanish Fake News Corpus, Posadas-Durán y colaboradores (CC BY 4.0). Elaboración propia."
+import motor
 
-st.set_page_config(page_title=TITULO, layout="wide")
+AQUI = Path(__file__).parent
+VERDADERA, FALSA, VERIFICAR, GRIS, TINTA = "#1F6F8B", "#C8102E", "#E09F3E", "#8A939E", "#1F2328"
+COLOR_CLASE = {"verdadera": VERDADERA, "falsa": FALSA}
+COLOR_ACCION = {"etiquetar": VERDADERA, "verificar": VERIFICAR, "bloquear": FALSA}
+ESCALA_CONNOTACION = [[0, VERDADERA], [0.5, "#E6E8EB"], [1, FALSA]]
+NOMBRE_ESPECIAL = {"numtoken": "[cifras]", "urltoken": "[enlaces]"}
+REPO = "https://github.com/sangarcialo/Especializacion_estadistica"
+
+st.set_page_config(page_title="Noticias falsas: explorar y clasificar", layout="wide")
+st.markdown("""
+<style>
+.sello {display:inline-block; border:4px solid; border-radius:10px; padding:6px 22px; font-weight:800;
+        font-size:2.1rem; letter-spacing:.18em; transform:rotate(-4deg); background:#fff;}
+.nota {background:#F3F5F7; border-radius:10px; padding:12px 16px; margin:4px 0 12px 0;}
+.texto-resaltado {line-height:2.0; font-size:0.98rem; background:#fff; border:1px solid #E6E8EB;
+                  border-radius:10px; padding:16px 18px; max-height:520px; overflow-y:auto;}
+mark {background:#FCE3A6; padding:0 2px; border-radius:3px;}
+</style>""", unsafe_allow_html=True)
 
 
-@st.cache_data
-def cargar():
-    return pd.read_csv(Path(__file__).parent / "datos_tablero.csv")
+def coma(x, d=1):
+    return f"{x:.{d}f}".replace(".", ",")
 
 
-datos = cargar()
+def bonita(palabra):
+    return NOMBRE_ESPECIAL.get(palabra, palabra)
 
-st.title(TITULO)
-st.caption(PARA_QUIEN)
 
-# Barra lateral: lo que quien decide puede mover.
-st.sidebar.header("La regla")
-bajo, alto = st.sidebar.slider("Umbrales de probabilidad de ser falsa (bajo, alto)",
-                               0.0, 1.0, (0.40, 0.575), step=0.025)
-st.sidebar.caption(f"Etiquetar si p < {bajo:.3g} · verificar entre los dos · bloquear si p ≥ {alto:.3g}")
-st.sidebar.header("Los costos")
-costo_escapa = st.sidebar.number_input("Dejar pasar una falsa", 0, 50, 10)
-costo_bloquea = st.sidebar.number_input("Bloquear una verdadera", 0, 50, 5)
-costo_verifica = st.sidebar.number_input("Mandar una noticia a verificar", 0, 50, 1)
-temas = sorted(datos["tema"].unique())
-escogidos = st.sidebar.multiselect("Temas", temas, default=temas)
+def estilo_figura(fig, alto=460):
+    fig.update_layout(template="plotly_white", height=alto, margin=dict(l=10, r=10, t=50, b=10),
+                      font=dict(color=TINTA), legend_title_text="", separators=",.")
+    fig.update_xaxes(tickfont=dict(color=TINTA), title_font=dict(color=TINTA))
+    fig.update_yaxes(tickfont=dict(color=TINTA), title_font=dict(color=TINTA))
+    return fig
 
-vista = datos[datos["tema"].isin(escogidos)].copy()
-if vista.empty:
-    st.warning("Con esas opciones no queda ninguna noticia. Escoge al menos un tema.")
-    st.stop()
 
-# La regla de tres salidas, igual que en la sección 4.1 del cuaderno.
-vista["acción"] = "verificar"
-vista.loc[vista["prob_falsa"] < bajo, "acción"] = "etiquetar"
-vista.loc[vista["prob_falsa"] >= alto, "acción"] = "bloquear"
+# ================================================================== datos y modelo (en caché)
+@st.cache_resource(show_spinner="Cargando el corpus…")
+def corpus():
+    return motor.cargar_corpus(AQUI / "datos" / "corpus.csv.gz")
 
-escapan = ((vista["acción"] == "etiquetar") & (vista["realidad"] == "falsa")).sum()
-bloqueadas_mal = ((vista["acción"] == "bloquear") & (vista["realidad"] == "verdadera")).sum()
-verificadas = (vista["acción"] == "verificar").sum()
-costo = (costo_escapa * escapan + costo_bloquea * bloqueadas_mal + costo_verifica * verificadas) / len(vista) * 100
 
-izquierda, centro, derecha = st.columns(3)
-izquierda.metric("Costo por cada 100 noticias", f"{costo:.1f}".replace(".", ","))
-centro.metric("Al verificador", f"{verificadas / len(vista) * 100:.1f} %".replace(".", ","),
-              help="Con dos personas, el cupo sugerido es 30 %.")
-derecha.metric("Falsas que se escapan", f"{escapan} de {(vista['realidad'] == 'falsa').sum()}")
+@st.cache_resource(show_spinner="Entrenando el bosque aleatorio (unos segundos, solo la primera vez)…")
+def modelo():
+    return motor.entrenar(corpus())
 
-st.subheader("Qué le pasa a cada noticia con esta regla")
-tabla = pd.crosstab(vista["acción"], vista["realidad"]).reindex(["bloquear", "verificar", "etiquetar"], fill_value=0)
-st.bar_chart(tabla)
-st.dataframe(tabla)
 
-st.subheader("La decisión en tres frases")
-for frase in DECISION:
-    st.markdown(f"- {frase}")
+@st.cache_resource(show_spinner="Construyendo el espacio de palabras…")
+def descripcion():
+    return motor.describir(corpus())
 
-with st.expander("Ver las noticias"):
-    st.dataframe(vista.sort_values("prob_falsa", ascending=False))
 
-st.caption(f"Fuente: {FUENTE}")
+@st.cache_data(show_spinner=False)
+def connotacion(archivos, temas):
+    c = corpus()
+    mask = c["particion"].isin(archivos) & c["tema"].isin(temas)
+    tabla = motor.connotacion(descripcion()["C"], mask.values, c["falsa"].values)
+    tabla["palabra"] = descripcion()["vocab"]
+    return tabla
+
+
+@st.cache_data(show_spinner="Proyectando…")
+def proyeccion_palabras(indices, dims, metodo):
+    return motor.proyectar_palabras(descripcion()["vec_palabras"], list(indices), dims, metodo)
+
+
+@st.cache_data(show_spinner=False)
+def nube(frecuencias, color):
+    from wordcloud import WordCloud
+    import colorsys
+    r, g, b = (int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    h, l, s = colorsys.rgb_to_hls(r, g, b)
+    rng = np.random.default_rng(7)
+
+    def tono(*_, **__):
+        rr, gg, bb = colorsys.hls_to_rgb(h, float(np.clip(l + rng.uniform(-0.18, 0.12), 0.15, 0.6)), s)
+        return f"rgb({int(rr * 255)},{int(gg * 255)},{int(bb * 255)})"
+    from matplotlib import font_manager
+    letra = font_manager.findfont("DejaVu Sans")
+    nube = WordCloud(font_path=letra, width=900, height=520, background_color="white", prefer_horizontal=0.92, max_words=len(frecuencias),
+                     color_func=tono, random_state=7, margin=4).generate_from_frequencies(dict(frecuencias))
+    return nube.to_array()
+
+
+@st.cache_data(show_spinner=False)
+def clasificar(texto, del_corpus):
+    return motor.clasificar(modelo(), texto, del_corpus)
+
+
+@st.cache_data(show_spinner="Leyendo la página…", ttl=3600)
+def leer_url(url):
+    return motor.leer_url(url)
+
+
+# ================================================================== barra lateral
+st.sidebar.title("Noticias falsas")
+st.sidebar.caption("Spanish Fake News Corpus · 1.539 noticias en español")
+fase = st.sidebar.radio("Fase", ["1 · Explorar las palabras", "2 · Clasificar una noticia", "Sobre el proyecto"])
+
+c = corpus()
+if fase.startswith("1"):
+    st.sidebar.markdown("---")
+    st.sidebar.subheader("Noticias a explorar")
+    archivos = st.sidebar.multiselect("Archivo", ["entrenamiento", "desarrollo", "prueba"],
+                                      default=["entrenamiento", "desarrollo", "prueba"])
+    todos_temas = sorted(c["tema"].unique())
+    temas = st.sidebar.multiselect("Tema", todos_temas, default=todos_temas)
+    if not archivos or not temas:
+        st.warning("Escoge al menos un archivo y un tema en la barra lateral.")
+        st.stop()
+    sub = c[c["particion"].isin(archivos) & c["tema"].isin(temas)]
+    st.sidebar.caption(f"{len(sub)} noticias: {(sub['falsa'] == 0).sum()} verdaderas y {(sub['falsa'] == 1).sum()} falsas.")
+
+# ================================================================== FASE 1
+if fase.startswith("1"):
+    st.title("¿Cómo escriben las noticias falsas?")
+    st.markdown("Antes de predecir, miremos las palabras: cuáles abundan en cada clase, cuáles delatan a una noticia "
+                "falsa y cómo se agrupan cuando las ponemos en un mapa.")
+    con = connotacion(tuple(archivos), tuple(temas))
+    d = descripcion()
+    t1, t2, t3, t4, t5, t6 = st.tabs(["Nubes de palabras", "Connotación", "Mapa de palabras", "Explora una palabra",
+                                      "Mapa de noticias", "Estilo"])
+
+    # ------------------------------------------------------------ nubes
+    with t1:
+        izq, der = st.columns([3, 1])
+        with der:
+            medida = st.radio("Tamaño de cada palabra", ["Qué tan propia es de la clase", "Cuántas veces aparece"])
+            cuantas = st.slider("Palabras por nube", 30, 200, 90, step=10)
+            quitar_cifras = st.checkbox("Ocultar [cifras] y [enlaces]", value=False)
+        tabla = con[con["total"] > 0].copy()
+        if quitar_cifras:
+            tabla = tabla[~tabla["palabra"].isin(NOMBRE_ESPECIAL)]
+        tabla["palabra"] = tabla["palabra"].map(bonita)
+        if medida.startswith("Qué"):
+            f_falsa = tabla[tabla["z"] > 0].nlargest(cuantas, "z").set_index("palabra")["z"]
+            f_verd = tabla[tabla["z"] < 0].nsmallest(cuantas, "z").set_index("palabra")["z"].abs()
+            explicacion = ("El tamaño es el puntaje z del log-odds: qué tanto más aparece la palabra en una clase que en la otra, "
+                           "descontando el azar. Las palabras comunes a ambas clases desaparecen.")
+        else:
+            f_falsa = tabla.nlargest(cuantas, "en_falsas").set_index("palabra")["en_falsas"]
+            f_verd = tabla.nlargest(cuantas, "en_verdaderas").set_index("palabra")["en_verdaderas"]
+            explicacion = ("El tamaño es el número de veces que aparece la palabra. Muchas son las mismas en ambas nubes: "
+                           "la frecuencia sola no distingue. Cambia a «Qué tan propia es de la clase».")
+        with izq:
+            a, b = st.columns(2)
+            a.markdown(f"<h3 style='color:{VERDADERA};margin-bottom:0'>Verdaderas</h3>", unsafe_allow_html=True)
+            if len(f_verd):
+                a.image(nube(tuple(f_verd.items()), VERDADERA), width="stretch")
+            b.markdown(f"<h3 style='color:{FALSA};margin-bottom:0'>Falsas</h3>", unsafe_allow_html=True)
+            if len(f_falsa):
+                b.image(nube(tuple(f_falsa.items()), FALSA), width="stretch")
+        st.markdown(f"<div class='nota'>{explicacion}</div>", unsafe_allow_html=True)
+
+    # ------------------------------------------------------------ connotación
+    with t2:
+        st.markdown("Cada palabra tiene una **connotación**: hacia noticia verdadera (azul) o hacia falsa (rojo).")
+        a, b = st.columns([1, 1])
+        medida = a.radio("Cómo se mide", ["Diferencia estadística (z del log-odds)", "Peso en el modelo lineal (regresión logística)"],
+                         help="El log-odds es puramente descriptivo y depende de las noticias que escojas en la barra lateral. "
+                              "El peso de la regresión logística es lo que aprendió un modelo entrenado con el archivo de entrenamiento.")
+        n = b.slider("Palabras por lado", 5, 30, 15)
+        if medida.startswith("Diferencia"):
+            tabla = con[con["total"] >= 5][["palabra", "z", "total"]].rename(columns={"z": "valor"})
+            eje = "z del log-odds (− verdadera · + falsa)"
+        else:
+            pesos = modelo()["pesos_logistica"]
+            tabla = pd.DataFrame({"palabra": pesos.index, "valor": pesos.values})
+            tabla = tabla.merge(con[["palabra", "total"]], on="palabra", how="left").fillna({"total": 1})
+            eje = "coeficiente de la regresión logística (− verdadera · + falsa)"
+        tabla["etiqueta"] = tabla["palabra"].map(bonita)
+        extremos = pd.concat([tabla.nsmallest(n, "valor"), tabla.nlargest(n, "valor").iloc[::-1]])
+        barras = go.Figure(go.Bar(x=extremos["valor"], y=extremos["etiqueta"], orientation="h",
+                                  marker_color=[FALSA if v > 0 else VERDADERA for v in extremos["valor"]],
+                                  hovertemplate="%{y}: %{x:.2f}<extra></extra>"))
+        barras.update_layout(title="Las palabras con connotación más fuerte", xaxis_title=eje,
+                             yaxis=dict(autorange="reversed", tickfont=dict(size=11)))
+        if medida.startswith("Diferencia"):
+            for v in (-1.96, 1.96):
+                barras.add_vline(x=v, line_dash="dot", line_color=GRIS)
+        st.plotly_chart(estilo_figura(barras, 26 * 2 * n + 120), width="stretch")
+
+        st.markdown("#### Frecuencia contra connotación")
+        resaltar = st.text_input("Resalta palabras (separadas por coma)", "sera, aseguro, gobierno, covid, pues")
+        buscadas = [motor.limpiar(p) for p in resaltar.split(",") if p.strip()]
+        dispersion = tabla[(tabla["total"] >= 3) & ~tabla["palabra"].isin(NOMBRE_ESPECIAL)].copy()
+        dispersion["frecuencia"] = dispersion["total"]
+        lim = float(np.quantile(dispersion["valor"].abs(), 0.99))
+        fig = px.scatter(dispersion, x="frecuencia", y="valor", color="valor", color_continuous_scale=ESCALA_CONNOTACION,
+                         range_color=(-lim, lim), log_x=True, hover_name="etiqueta", opacity=0.55,
+                         labels={"valor": "connotación", "frecuencia": "veces que aparece (escala log)"})
+        marcadas = pd.concat([dispersion.nlargest(8, "valor"), dispersion.nsmallest(8, "valor"),
+                              dispersion[dispersion["palabra"].isin(buscadas)]]).drop_duplicates("palabra")
+        fig.add_trace(go.Scatter(x=marcadas["frecuencia"], y=marcadas["valor"], mode="markers+text", text=marcadas["etiqueta"],
+                                 textposition="top center", marker=dict(size=10, color="rgba(0,0,0,0)", line=dict(width=1.5, color=TINTA)),
+                                 hoverinfo="skip", showlegend=False))
+        fig.add_hline(y=0, line_color=GRIS)
+        alto_y = float(np.quantile(dispersion["valor"].abs(), 0.999)) * 1.15
+        fig.update_layout(coloraxis_showscale=False, yaxis_title=eje, yaxis_range=[-alto_y, alto_y])
+        st.plotly_chart(estilo_figura(fig, 520), width="stretch")
+        st.markdown("<div class='nota'>Arriba a la derecha: palabras frecuentes que delatan noticias falsas. Abajo a la derecha: "
+                    "palabras frecuentes de noticias verdaderas. Las del centro (connotación cerca de cero) aparecen igual en las dos. "
+                    "En el z del log-odds, más allá de ±1,96 la diferencia es significativa al 5 %. [cifras] no aparece aquí: "
+                    "su connotación hacia verdadera es tan fuerte que aplastaría el gráfico.</div>", unsafe_allow_html=True)
+
+    # ------------------------------------------------------------ mapa de palabras
+    with t3:
+        st.markdown("Cada punto es una palabra. Dos palabras quedan **cerca si aparecen en noticias parecidas**. "
+                    "El color es su connotación.")
+        a, b, cc, dd = st.columns(4)
+        n_pal = a.slider("Palabras en el mapa", 100, 600, 250, step=50)
+        metodo = b.radio("Proyección", ["PCA", "t-SNE"], horizontal=True,
+                         help="PCA: proyección lineal que conserva la mayor varianza posible. t-SNE: proyección no lineal que "
+                              "conserva los vecindarios; separa mejor los grupos, pero las distancias largas no se interpretan.")
+        dims = 3 if cc.radio("Dimensiones", ["2D", "3D"], horizontal=True) == "3D" else 2
+        foco = motor.limpiar(dd.text_input("Busca una palabra", "sera"))
+        candidatas = con[con["total"] > 0].nlargest(n_pal, "total")
+        if foco in d["indice"] and foco not in set(candidatas["palabra"]):
+            candidatas = pd.concat([candidatas, con[con["palabra"] == foco]])
+        coords, var = proyeccion_palabras(tuple(candidatas.index), dims, metodo)
+        mapa = candidatas.assign(**{f"d{i + 1}": coords[:, i] for i in range(dims)})
+        mapa["etiqueta"] = mapa["palabra"].map(bonita)
+        mapa["tamaño"] = np.log1p(mapa["total"])
+        vec = pd.DataFrame()
+        if foco in d["indice"]:
+            vec = motor.vecinas(d["vec_palabras"], d["vocab"], d["indice"][foco], 10)
+        lim = float(np.quantile(mapa["z"].abs(), 0.95)) or 1
+        comunes = dict(color="z", color_continuous_scale=ESCALA_CONNOTACION, range_color=(-lim, lim), size="tamaño",
+                       hover_name="etiqueta", hover_data={"z": ":.2f", "total": True, "tamaño": False},
+                       labels={"z": "connotación (z)", "total": "veces"}, size_max=18 if dims == 2 else 12)
+        if dims == 2:
+            fig = px.scatter(mapa, x="d1", y="d2", **comunes)
+        else:
+            fig = px.scatter_3d(mapa, x="d1", y="d2", z="d3", **comunes)
+        resaltadas = mapa[mapa["palabra"].isin([foco] + list(vec.get("palabra", [])))]
+        if dims == 2:
+            fijas = mapa.nlargest(30, "total")
+            fig.add_trace(go.Scatter(x=fijas["d1"], y=fijas["d2"], mode="text", text=fijas["etiqueta"], textfont=dict(size=10, color="#555"),
+                                     hoverinfo="skip", showlegend=False))
+            fig.add_trace(go.Scatter(x=resaltadas["d1"], y=resaltadas["d2"], mode="markers+text", text=resaltadas["etiqueta"],
+                                     textposition="top center", textfont=dict(size=13, color=TINTA),
+                                     marker=dict(size=14, color="rgba(0,0,0,0)", line=dict(width=2, color=TINTA)),
+                                     hoverinfo="skip", showlegend=False))
+        else:
+            fig.add_trace(go.Scatter3d(x=resaltadas["d1"], y=resaltadas["d2"], z=resaltadas["d3"], mode="markers+text",
+                                       text=resaltadas["etiqueta"], textfont=dict(size=12, color=TINTA),
+                                       marker=dict(size=6, color=TINTA, symbol="diamond"), hoverinfo="skip", showlegend=False))
+        fig.update_layout(coloraxis_colorbar=dict(title="connotación", tickvals=[-lim, 0, lim], ticktext=["verdadera", "neutra", "falsa"]))
+        fig.update_xaxes(showticklabels=False, title="")
+        fig.update_yaxes(showticklabels=False, title="")
+        if dims == 3:
+            fig.update_scenes(xaxis=dict(showticklabels=False, title=""), yaxis=dict(showticklabels=False, title=""),
+                              zaxis=dict(showticklabels=False, title=""))
+        st.plotly_chart(estilo_figura(fig, 640), width="stretch")
+        texto = "Cómo se construye: cada noticia se vuelve un vector TF-IDF; una descomposición en valores singulares (SVD) resume " \
+                "las 13.951 palabras en 100 dimensiones (análisis semántico latente) y luego " + \
+                ("PCA las lleva al plano." if metodo == "PCA" else "t-SNE las lleva al plano.")
+        if var is not None:
+            texto += f" Los ejes mostrados explican el {coma(var.sum() * 100)} % de la varianza de esas 100 dimensiones."
+        if dims == 3:
+            texto += " Arrastra para girar el mapa; rueda para acercar."
+        st.markdown(f"<div class='nota'>{texto}</div>", unsafe_allow_html=True)
+        if foco and foco not in d["indice"]:
+            st.info(f"«{foco}» no está en el vocabulario (aparece en menos de 3 noticias o es una palabra vacía).")
+
+    # ------------------------------------------------------------ explora una palabra
+    with t4:
+        palabra = motor.limpiar(st.text_input("Escribe una palabra", "aseguro",
+                                              help="Sin tildes da igual: el texto se limpia igual que en el modelo."))
+        if palabra not in d["indice"]:
+            st.info(f"«{palabra}» no está en el vocabulario. Prueba con: será, podría, aseguró, gobierno, covid, pues.")
+        else:
+            fila = con[con["palabra"] == palabra].iloc[0]
+            peso = modelo()["pesos_logistica"].get(palabra, np.nan)
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Veces en verdaderas", f"{fila['en_verdaderas']:,}".replace(",", "."))
+            m2.metric("Veces en falsas", f"{fila['en_falsas']:,}".replace(",", "."))
+            m3.metric("Connotación (z)", f"{fila['z']:+.2f}".replace(".", ","),
+                      help="Positivo: más propia de falsas. Más allá de ±1,96 es significativa al 5 %.")
+            m4.metric("Peso en la regresión logística", "—" if np.isnan(peso) else f"{peso:+.2f}".replace(".", ","))
+            lado = "falsas" if fila["z"] > 1.96 else "verdaderas" if fila["z"] < -1.96 else None
+            st.markdown(f"<div class='nota'><b>{bonita(palabra)}</b> " + (f"es significativamente más propia de las noticias <b>{lado}</b>."
+                        if lado else "no distingue entre verdaderas y falsas (|z| &lt; 1,96).") + "</div>", unsafe_allow_html=True)
+            if palabra in ("ls", "cm", "cn", "dcuments"):
+                st.warning("Curiosidad: esta «palabra» nace de noticias falsas que escriben «lоs» o «cоn» con una «о» del alfabeto "
+                           "cirílico, idéntica a la vista. Al quitar lo que no es latino queda «ls». Puede ser un truco para esquivar "
+                           "filtros automáticos, y el modelo lo aprendió como señal de falsedad.")
+            izq, der = st.columns([1, 1])
+            vec = motor.vecinas(d["vec_palabras"], d["vocab"], d["indice"][palabra], 12)
+            vec = vec.merge(con[["palabra", "z"]], on="palabra", how="left")
+            vec["etiqueta"] = vec["palabra"].map(bonita)
+            fig = go.Figure(go.Bar(x=vec["similitud"], y=vec["etiqueta"], orientation="h",
+                                   marker=dict(color=vec["z"], colorscale=ESCALA_CONNOTACION, cmin=-3, cmax=3),
+                                   hovertemplate="%{y}: similitud %{x:.2f}<extra></extra>"))
+            fig.update_layout(title=f"Palabras vecinas de «{bonita(palabra)}»", xaxis_title="similitud coseno en el espacio semántico",
+                              yaxis=dict(autorange="reversed"))
+            izq.plotly_chart(estilo_figura(fig, 470), width="stretch")
+            with der:
+                st.markdown(f"**«{bonita(palabra)}» en contexto**")
+                for clase, color in [("falsa", FALSA), ("verdadera", VERDADERA)]:
+                    filas = c[(c["clase"] == clase) & c["limpio"].str.contains(rf"\b{palabra}\b")]
+                    st.markdown(f"<span style='color:{color};font-weight:700'>En noticias {clase}s</span> "
+                                f"({len(filas)} noticias)", unsafe_allow_html=True)
+                    for texto in filas["text"].head(3):
+                        tokens = texto.replace("\n", " ").split(" ")
+                        pos = next((i for i, t in enumerate(tokens) if palabra in motor.limpiar(t).split()), None)
+                        if pos is None:
+                            continue
+                        trozo = [html.escape(t) for t in tokens[max(0, pos - 12): pos + 13]]
+                        trozo[min(pos, 12)] = f"<mark>{trozo[min(pos, 12)]}</mark>"
+                        st.markdown(f"<div class='nota' style='font-size:0.9rem'>… {' '.join(trozo)} …</div>", unsafe_allow_html=True)
+
+    # ------------------------------------------------------------ mapa de noticias
+    with t5:
+        st.markdown("Ahora cada punto es una **noticia**. Noticias con vocabulario parecido quedan cerca.")
+        a, b = st.columns(2)
+        color_por = a.radio("Color según", ["clase", "archivo", "tema"], horizontal=True)
+        dims = 3 if b.radio("Dimensiones ", ["2D", "3D"], horizontal=True, index=1) == "3D" else 2
+        coords, var = motor.proyectar_noticias(d["vec_noticias"][sub.index], dims)
+        mapa = sub.assign(**{f"PC{i + 1}": coords[:, i] for i in range(dims)}).rename(columns={"particion": "archivo"})
+        mapa["titular"] = mapa["titular"].str.replace("*NUMBER*", "#", regex=False)
+        comunes = dict(color=color_por, hover_name="titular", hover_data={"clase": True, "tema": True, "archivo": True},
+                       color_discrete_map=COLOR_CLASE if color_por == "clase" else None, opacity=0.75,
+                       color_discrete_sequence=px.colors.qualitative.Safe)
+        if dims == 2:
+            fig = px.scatter(mapa, x="PC1", y="PC2", **comunes)
+        else:
+            fig = px.scatter_3d(mapa, x="PC1", y="PC2", z="PC3", **comunes)
+            fig.update_traces(marker=dict(size=3.5))
+        st.plotly_chart(estilo_figura(fig, 640), width="stretch")
+        st.markdown(f"<div class='nota'>PCA sobre el espacio semántico de 100 dimensiones: los {dims} componentes mostrados explican el "
+                    f"{coma(var.sum() * 100)} % de la varianza. Colorea por <b>archivo</b> para ver el cambio de época: las noticias de "
+                    "prueba (2020-2021, con covid) se cargan hacia una región propia; con solo estas 3 coordenadas se distingue el "
+                    "archivo de prueba en el 88 % de los casos. Colorea por <b>clase</b> para ver que verdaderas y falsas "
+                    "se superponen: por eso hace falta un modelo y no basta con mirar el mapa.</div>", unsafe_allow_html=True)
+
+    # ------------------------------------------------------------ estilo
+    with t6:
+        st.markdown("Rasgos que no dependen del tema, solo de **cómo** está escrita la noticia.")
+        a, b = st.columns([1, 1])
+        rasgo = a.selectbox("Rasgo", list(motor.ESTILO), format_func=motor.ESTILO.get)
+        por_archivo = b.checkbox("Separar por archivo")
+        datos = sub.rename(columns={"particion": "archivo"})
+        fig = px.box(datos, x="archivo" if por_archivo else "clase", y=rasgo, color="clase", color_discrete_map=COLOR_CLASE,
+                     points="outliers", log_y=(rasgo == "caracteres"), labels={rasgo: motor.ESTILO[rasgo]},
+                     category_orders={"clase": ["verdadera", "falsa"]})
+        st.plotly_chart(estilo_figura(fig, 470), width="stretch")
+        medianas = sub.groupby("clase")[list(motor.ESTILO)].median().rename(columns=motor.ESTILO).T.round(2)
+        st.dataframe(medianas[["verdadera", "falsa"]], width="stretch")
+        st.markdown("<div class='nota'>Las verdaderas son más largas y citan más cifras (el doble en promedio). Las falsas usan "
+                    "cinco veces más signos de exclamación en promedio; la mediana es 0 en ambas porque la mayoría no usa ninguno. En el cuaderno, un modelo con solo estos seis rasgos, sin leer ninguna palabra, acierta el 68 %.</div>",
+                    unsafe_allow_html=True)
+
+# ================================================================== FASE 2
+elif fase.startswith("2"):
+    st.title("¿Esta noticia es falsa?")
+    m = modelo()
+    a, b, cc = st.columns(3)
+    a.metric("Modelo", "Bosque aleatorio", help="500 árboles de decisión sobre la matriz TF-IDF, igual que en el cuaderno.")
+    b.metric("Acierto en desarrollo", f"{m['acierto']['desarrollo']:.1f} %".replace(".", ","))
+    cc.metric("Acierto en prueba (otra época)", f"{m['acierto']['prueba']:.1f} %".replace(".", ","))
+
+    modo = st.radio("¿Qué quieres clasificar?", ["Una URL", "Un texto pegado", "Un ejemplo del archivo de prueba"], horizontal=True)
+    texto, del_corpus, realidad = None, False, None
+    if modo == "Una URL":
+        url = st.text_input("Dirección de la noticia", placeholder="https://…")
+        if st.button("Leer y clasificar", type="primary") and url:
+            try:
+                titulo, cuerpo = leer_url(url.strip())
+                st.session_state["leido"] = (titulo, cuerpo)
+            except Exception as error:
+                st.session_state.pop("leido", None)
+                st.error(f"No pude leer esa página ({type(error).__name__}). Algunos sitios bloquean la lectura automática: "
+                         "copia el texto de la noticia y usa «Un texto pegado».")
+        if "leido" in st.session_state:
+            titulo, cuerpo = st.session_state["leido"]
+            if len(cuerpo) < 200:
+                st.warning("La página casi no tiene texto de noticia. Prueba pegando el texto.")
+            else:
+                texto = cuerpo if cuerpo.startswith(titulo[:40]) else f"{titulo}\n{cuerpo}"
+                with st.expander(f"Texto extraído: {titulo or 'sin título'} ({len(texto):,} caracteres)".replace(",", ".")):
+                    st.write(texto[:4000] + ("…" if len(texto) > 4000 else ""))
+    elif modo == "Un texto pegado":
+        pegado = st.text_area("Pega el titular y el cuerpo de la noticia", height=200)
+        if pegado.strip():
+            texto = pegado
+    else:
+        prueba = c[c["particion"] == "prueba"]
+        otra = st.button("Otra noticia al azar", type="primary")
+        if otra or "ejemplo" not in st.session_state:
+            st.session_state["ejemplo"] = int(np.random.default_rng().choice(prueba.index))
+        fila = c.loc[st.session_state["ejemplo"]]
+        texto, del_corpus, realidad = fila["text"], True, fila["clase"]
+        st.caption(f"Tema: {fila['tema']}. En el corpus, los números vienen reemplazados por *NUMBER*.")
+
+    if texto:
+        r = clasificar(texto, del_corpus)
+        p = r["p"]
+        accion = r["accion"]
+        st.markdown("---")
+        izq, der = st.columns([1, 1.2])
+        with izq:
+            fig = go.Figure(go.Indicator(
+                mode="gauge+number", value=p * 100, number=dict(suffix=" %", font=dict(size=46)),
+                title=dict(text="Probabilidad de que sea falsa"),
+                gauge=dict(axis=dict(range=[0, 100], tickvals=[0, 40, 57.5, 100], ticktext=["0", "40", "57,5", "100"]),
+                           bar=dict(color=TINTA, thickness=0.25),
+                           steps=[dict(range=[0, 40], color="#CFE3EA"), dict(range=[40, 57.5], color="#F6E2BF"),
+                                  dict(range=[57.5, 100], color="#F3C6CD")])))
+            fig = estilo_figura(fig, 300)
+            fig.update_layout(margin=dict(l=40, r=40, t=60, b=10))
+            st.plotly_chart(fig, width="stretch")
+        with der:
+            color = COLOR_ACCION[accion]
+            st.markdown(f"<div style='margin:30px 0 14px 0'><span class='sello' style='color:{color};border-color:{color}'>"
+                        f"{accion.upper()}</span></div>", unsafe_allow_html=True)
+            frases = {"etiquetar": "Poco riesgo: puede circular con la etiqueta «no verificada».",
+                      "verificar": "El modelo duda: esta noticia debe revisarla una persona.",
+                      "bloquear": "Alto riesgo: el modelo la considera muy probablemente falsa."}
+            st.markdown(f"**{frases[accion]}**  \nRegla del cuaderno: etiquetar si p < 0,40 · verificar entre 0,40 y 0,575 · "
+                        "bloquear si p ≥ 0,575.")
+            if realidad:
+                acierto = (p >= 0.5) == (realidad == "falsa")
+                st.markdown(f"En el corpus esta noticia es **{realidad}**: el modelo "
+                            + ("**acertó** ✔" if acierto else "**se equivocó** ✘") + " (con corte en 0,5).")
+        if len(r["limpio"].split()) < 80:
+            st.warning("El texto es corto: con pocas palabras la predicción es poco confiable.")
+
+        st.subheader("¿Qué palabras pesaron más?")
+        aportes = r["aportes"].copy()
+        k = st.slider("Palabras en la cascada", 6, 25, 12)
+        top = aportes.head(k).iloc[::-1]
+        resto = aportes["aporte"].sum() - top["aporte"].sum()
+        nombres = ["punto de partida"] + [bonita(w) if e else f"sin «{bonita(w)}»" for w, e in zip(top["palabra"], top["en_el_texto"])] \
+                  + ["el resto de palabras", "probabilidad final"]
+        valores = [r["inicio"]] + list(top["aporte"]) + [resto, p]
+        fig = go.Figure(go.Waterfall(orientation="h", y=nombres, x=[v * 100 for v in valores],
+                                     measure=["absolute"] + ["relative"] * (len(top) + 1) + ["total"],
+                                     increasing=dict(marker=dict(color=FALSA)), decreasing=dict(marker=dict(color=VERDADERA)),
+                                     totals=dict(marker=dict(color=TINTA)), connector=dict(line=dict(color="#C9CED6")),
+                                     text=[f"{v * 100:+.1f}".replace(".", ",") if 0 < i < len(valores) - 1 else f"{coma(v * 100)} %"
+                                           for i, v in enumerate(valores)], textposition="outside",
+                                     hovertemplate="%{y}: %{x:.1f}<extra></extra>"))
+        acumulado = np.cumsum([r["inicio"]] + list(top["aporte"]) + [resto]) * 100
+        bajo_x, alto_x = max(0, min(acumulado.min(), p * 100) - 8), min(100, max(acumulado.max(), p * 100) + 8)
+        fig.update_layout(xaxis_title="probabilidad de ser falsa (%)", yaxis=dict(autorange="reversed"), showlegend=False,
+                          xaxis_range=[bajo_x, alto_x])
+        st.plotly_chart(estilo_figura(fig, 34 * (k + 3) + 120), width="stretch")
+        st.caption("Las barras del punto de partida y de la probabilidad final empiezan en 0; el eje está recortado para ver mejor los aportes.")
+        st.markdown("<div class='nota'>Cómo leerla: el bosque arranca en el punto de partida (la proporción de falsas en el "
+                    "entrenamiento) y cada palabra mueve la probabilidad. <span style='color:#C8102E'><b>Rojo</b></span>: empuja hacia "
+                    "falsa. <span style='color:#1F6F8B'><b>Azul</b></span>: empuja hacia verdadera. «sin …» significa que la "
+                    "<b>ausencia</b> de esa palabra también cuenta: por ejemplo, una noticia sin cifras se parece más a una falsa. "
+                    "Los aportes suman exactamente la probabilidad final (descomposición de Saabas sobre los 500 árboles).</div>",
+                    unsafe_allow_html=True)
+
+        st.subheader("La noticia, coloreada por el modelo")
+        presentes = aportes[aportes["en_el_texto"]].set_index("palabra")["aporte"]
+        maximo = float(presentes.abs().max()) if len(presentes) else 1.0
+        partes = []
+        for trozo in re.split(r"(\s+)", texto[:6000]):
+            if not trozo or trozo.isspace():
+                partes.append("<br>" if "\n" in (trozo or "") else " ")
+                continue
+            claves = motor.limpiar(trozo if del_corpus else motor.como_el_corpus(trozo)).split()
+            valor = sum(presentes.get(w, 0.0) for w in claves)
+            if valor == 0:
+                partes.append(html.escape(trozo))
+                continue
+            intensidad = min(1.0, abs(valor) / maximo)
+            rgb = "200,16,46" if valor > 0 else "31,111,139"
+            letra = "#fff" if intensidad > 0.55 else TINTA
+            partes.append(f"<span title='{html.escape(' '.join(claves))}: {valor * 100:+.2f} puntos' "
+                          f"style='background:rgba({rgb},{0.12 + 0.78 * intensidad:.2f});color:{letra};border-radius:4px;"
+                          f"padding:1px 3px'>{html.escape(trozo)}</span>")
+        st.markdown(f"<div class='texto-resaltado'>{''.join(partes)}{'…' if len(texto) > 6000 else ''}</div>", unsafe_allow_html=True)
+        st.caption("Pasa el cursor sobre una palabra coloreada para ver cuántos puntos aportó. Más intenso = más peso.")
+
+        st.subheader("Su estilo, comparado con el corpus")
+        medianas = c.groupby("clase")[list(motor.ESTILO)].median()
+        filas = []
+        for rasgo, nombre in motor.ESTILO.items():
+            v, mv, mf = r["estilo"][rasgo], medianas.loc["verdadera", rasgo], medianas.loc["falsa", rasgo]
+            filas.append({"rasgo": nombre, "esta noticia": round(v, 2), "mediana verdaderas": round(mv, 2),
+                          "mediana falsas": round(mf, 2),
+                          "se parece más a": "—" if mv == mf else ("verdaderas" if abs(v - mv) < abs(v - mf) else "falsas")})
+        st.dataframe(pd.DataFrame(filas), width="stretch", hide_index=True)
+
+        with st.expander("Antes de creerle al modelo"):
+            st.markdown("- Aprendió de noticias de México y España de 2017 a 2021; con medios, países o temas distintos se equivoca más.\n"
+                        "- Detecta **estilo**, no verifica hechos: una falsa bien redactada, con cifras y citas, puede pasar como verdadera.\n"
+                        "- Por eso la regla manda los casos dudosos a una persona. El modelo ordena por riesgo; no reemplaza al verificador.")
+
+# ================================================================== SOBRE EL PROYECTO
+else:
+    st.title("Sobre el proyecto")
+    st.markdown(f"""
+**Pregunta.** Un medio regional recibe decenas de noticias al día y tiene dos verificadores. ¿Qué noticias se bloquean,
+cuáles se etiquetan y cuáles se mandan a una persona?
+
+**Datos.** *Spanish Fake News Corpus* (Posadas-Durán, Gómez-Adorno, Sidorov y Moreno, 2019; licencia CC BY 4.0):
+noticias en español etiquetadas a mano, en tres archivos (entrenamiento, desarrollo y prueba, este último de 2020-2021).
+El medio y el enlace no entran al modelo, porque delatan la respuesta.
+
+**Método.** Limpieza del texto → TF-IDF → bosque aleatorio de 500 árboles, escogido entre tres modelos con el archivo
+de desarrollo y medido una sola vez en prueba.
+
+**La decisión en tres frases**
+1. **Qué recomiendo:** aplicar el bosque aleatorio con tres salidas: etiquetar si p < 0,40, mandar al verificador si 0,40 ≤ p < 0,575 y bloquear si p ≥ 0,575.
+2. **Por qué:** le gana a la regla del largo (71,9 % contra 63,8 % de exactitud en prueba) y baja el costo de 500 a 128 por cada 100 noticias.
+3. **Qué tan seguro estoy y qué lo cambiaría:** moderadamente: en prueba el acierto cae de 80,4 % a 71,9 % y el 39,7 % iría al verificador; reentrenar con noticias recientes verificadas lo cambiaría.
+
+Cuaderno, código y presentación: [{REPO.split('/', 3)[3]}]({REPO})
+
+*Taller en Ciencia de Datos y Aprendizaje Automático · Especialización en Estadística · UNAL Manizales · 2026-II*
+""")

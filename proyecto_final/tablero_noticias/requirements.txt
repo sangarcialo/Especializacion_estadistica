@@ -1,2 +1,10 @@
 streamlit
 pandas
+numpy
+scipy
+scikit-learn
+plotly
+wordcloud
+matplotlib
+requests
+trafilatura
