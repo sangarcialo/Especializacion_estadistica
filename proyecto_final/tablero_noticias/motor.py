@@ -118,9 +118,32 @@ def proyectar_palabras(vec_palabras, indices, dims, metodo):
     return TSNE(n_components=dims, perplexity=min(30, len(indices) - 1), random_state=42, init="pca").fit_transform(X), None
 
 
-def proyectar_noticias(vec_noticias, dims):
-    pca = PCA(n_components=dims, random_state=42).fit(vec_noticias)
-    return pca.transform(vec_noticias), pca.explained_variance_ratio_
+def espacio_noticias(vec_noticias, falsa, entrena, ejes, dims):
+    """Coordenadas de cada noticia en 2 o 3 dimensiones y el hiperplano de una regresión logística en ese mismo espacio.
+
+    ejes = "PCA": los ejes de mayor varianza, escogidos sin mirar la etiqueta.
+    ejes = "dirigidos": el eje 1 es la dirección que mejor separa las clases (los coeficientes de una regresión
+    logística sobre las 100 dimensiones); los demás son los componentes principales de lo que queda.
+    El hiperplano se ajusta en el espacio que se dibuja, con el archivo de entrenamiento, para poder verlo:
+    b0 + b·x = 0. La distancia con signo de cada noticia al plano es (b0 + b·x) / ||b||.
+    """
+    falsa = np.asarray(falsa)
+    entrena = np.asarray(entrena)
+    if ejes == "PCA":
+        pca = PCA(n_components=dims, random_state=42).fit(vec_noticias)
+        X, var = pca.transform(vec_noticias), pca.explained_variance_ratio_
+    else:
+        guia = LogisticRegression(max_iter=3000).fit(vec_noticias[entrena], falsa[entrena])
+        w = guia.coef_[0] / np.linalg.norm(guia.coef_[0])
+        eje1 = vec_noticias @ w
+        resto = vec_noticias - np.outer(eje1, w)
+        pca = PCA(n_components=dims - 1, random_state=42).fit(resto[entrena])
+        X, var = np.column_stack([eje1, pca.transform(resto)]), None
+    plano = LogisticRegression(max_iter=3000).fit(X[entrena], falsa[entrena])
+    b0, b = float(plano.intercept_[0]), plano.coef_[0]
+    return {"X": X, "var": var, "b0": b0, "b": b,
+            "distancia": (X @ b + b0) / np.linalg.norm(b),
+            "prob": plano.predict_proba(X)[:, 1], "pred": plano.predict(X)}
 
 
 def vecinas(vec_palabras, vocab, palabra_idx, k=12):

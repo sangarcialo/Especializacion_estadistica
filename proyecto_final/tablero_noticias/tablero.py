@@ -86,6 +86,13 @@ def proyeccion_palabras(indices, dims, metodo):
     return motor.proyectar_palabras(descripcion()["vec_palabras"], list(indices), dims, metodo)
 
 
+@st.cache_data(show_spinner="Ajustando el plano…")
+def espacio(ejes, dims):
+    c = corpus()
+    return motor.espacio_noticias(descripcion()["vec_noticias"], c["falsa"].values,
+                                  (c["particion"] == "entrenamiento").values, ejes, dims)
+
+
 @st.cache_data(show_spinner=False)
 def nube(frecuencias, color):
     from wordcloud import WordCloud
@@ -335,26 +342,104 @@ if fase.startswith("1"):
     # ------------------------------------------------------------ mapa de noticias
     with t5:
         st.markdown("Ahora cada punto es una **noticia**. Noticias con vocabulario parecido quedan cerca.")
-        a, b = st.columns(2)
-        color_por = a.radio("Color según", ["clase", "archivo", "tema"], horizontal=True)
-        dims = 3 if b.radio("Dimensiones ", ["2D", "3D"], horizontal=True, index=1) == "3D" else 2
-        coords, var = motor.proyectar_noticias(d["vec_noticias"][sub.index], dims)
-        mapa = sub.assign(**{f"PC{i + 1}": coords[:, i] for i in range(dims)}).rename(columns={"particion": "archivo"})
+        a, b, cc = st.columns([1.1, 1.3, 0.8])
+        ejes = a.radio("Ejes", ["PCA", "dirigidos"], horizontal=True,
+                       format_func={"PCA": "PCA (sin mirar la etiqueta)", "dirigidos": "Dirigidos por la regresión"}.get,
+                       help="PCA escoge los ejes de mayor varianza sin saber cuáles noticias son falsas. «Dirigidos»: el eje 1 es "
+                            "la dirección que mejor separa verdaderas de falsas; los otros son los componentes principales de lo que queda.")
+        con_plano = b.toggle("Mostrar el plano de la regresión logística", value=False)
+        dims = 3 if cc.radio("Dimensiones ", ["2D", "3D"], horizontal=True, index=1) == "3D" else 2
+        color_por = "clase" if con_plano else st.radio("Color según", ["clase", "archivo", "tema"], horizontal=True)
+        esp = espacio(ejes, dims)
+        nombres = ["PC1", "PC2", "PC3"] if ejes == "PCA" else ["eje que separa", "PC1 del resto", "PC2 del resto"]
+        nombres = nombres[:dims]
+        mapa = sub.rename(columns={"particion": "archivo"}).copy()
+        for i, nombre in enumerate(nombres):
+            mapa[nombre] = esp["X"][sub.index, i]
         mapa["titular"] = mapa["titular"].str.replace("*NUMBER*", "#", regex=False)
-        comunes = dict(color=color_por, hover_name="titular", hover_data={"clase": True, "tema": True, "archivo": True},
-                       color_discrete_map=COLOR_CLASE if color_por == "clase" else None, opacity=0.75,
-                       color_discrete_sequence=px.colors.qualitative.Safe)
+        mapa["distancia al plano"] = esp["distancia"][sub.index]
+        mapa["prob. falsa (plano)"] = esp["prob"][sub.index]
+        mapa["clasificación"] = np.where(esp["pred"][sub.index] == mapa["falsa"].values, "bien", "mal")
+        comunes = dict(color=color_por, hover_name="titular", opacity=0.75,
+                       hover_data={"clase": True, "tema": True, "archivo": True, **{n: False for n in nombres}},
+                       color_discrete_map=COLOR_CLASE if color_por == "clase" else None,
+                       color_discrete_sequence=px.colors.qualitative.Safe, labels={n: n for n in nombres})
+        if con_plano:
+            comunes.update(symbol="clasificación", symbol_map={"bien": "circle", "mal": "x"},
+                           category_orders={"clasificación": ["bien", "mal"]},
+                           hover_data={**comunes["hover_data"], "clasificación": True, "distancia al plano": ":.3f",
+                                       "prob. falsa (plano)": ":.0%"})
         if dims == 2:
-            fig = px.scatter(mapa, x="PC1", y="PC2", **comunes)
+            fig = px.scatter(mapa, x=nombres[0], y=nombres[1], **comunes)
         else:
-            fig = px.scatter_3d(mapa, x="PC1", y="PC2", z="PC3", **comunes)
+            fig = px.scatter_3d(mapa, x=nombres[0], y=nombres[1], z=nombres[2], **comunes)
             fig.update_traces(marker=dict(size=3.5))
-        st.plotly_chart(estilo_figura(fig, 640), width="stretch")
-        st.markdown(f"<div class='nota'>PCA sobre el espacio semántico de 100 dimensiones: los {dims} componentes mostrados explican el "
-                    f"{coma(var.sum() * 100)} % de la varianza. Colorea por <b>archivo</b> para ver el cambio de época: las noticias de "
-                    "prueba (2020-2021, con covid) se cargan hacia una región propia; con solo estas 3 coordenadas se distingue el "
-                    "archivo de prueba en el 88 % de los casos. Colorea por <b>clase</b> para ver que verdaderas y falsas "
-                    "se superponen: por eso hace falta un modelo y no basta con mirar el mapa.</div>", unsafe_allow_html=True)
+            if con_plano:
+                fig.for_each_trace(lambda t: t.update(marker=dict(size=3.2, line=dict(width=0))) if "mal" in t.name else None)
+
+        if con_plano:
+            b0, bb = esp["b0"], esp["b"]
+            rangos = [(mapa[n].min(), mapa[n].max()) for n in nombres]
+            k = int(np.argmax(np.abs(bb)))                   # se despeja la coordenada con mayor coeficiente
+            otros = [i for i in range(dims) if i != k]
+            if dims == 3:
+                g1, g2 = np.meshgrid(np.linspace(*rangos[otros[0]], 80), np.linspace(*rangos[otros[1]], 80))
+                gk = -(b0 + bb[otros[0]] * g1 + bb[otros[1]] * g2) / bb[k]
+                gk = np.where((gk >= rangos[k][0]) & (gk <= rangos[k][1]), gk, np.nan)
+                malla = {otros[0]: g1, otros[1]: g2, k: gk}
+                fig.add_trace(go.Surface(x=malla[0], y=malla[1], z=malla[2], opacity=0.22, showscale=False,
+                                         colorscale=[[0, "#B8741A"], [1, "#B8741A"]], hoverinfo="skip", name="plano"))
+            else:
+                g = np.linspace(*rangos[otros[0]], 100)
+                gk = -(b0 + bb[otros[0]] * g) / bb[k]
+                ok = (gk >= rangos[k][0]) & (gk <= rangos[k][1])
+                linea = {otros[0]: g[ok], k: gk[ok]}
+                fig.add_trace(go.Scatter(x=linea[0], y=linea[1], mode="lines", line=dict(color=VERIFICAR, width=4),
+                                         name="frontera", hoverinfo="skip"))
+        st.plotly_chart(estilo_figura(fig, 660), width="stretch")
+
+        if con_plano:
+            todos = c.assign(pred=esp["pred"])
+            aciertos = {p: (todos.loc[todos["particion"] == p, "pred"] == todos.loc[todos["particion"] == p, "falsa"]).mean() * 100
+                        for p in ["entrenamiento", "desarrollo", "prueba"]}
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Acierto del plano · entrenamiento", f"{coma(aciertos['entrenamiento'])} %")
+            m2.metric("· desarrollo", f"{coma(aciertos['desarrollo'])} %")
+            m3.metric("· prueba", f"{coma(aciertos['prueba'])} %")
+            m4.metric("Bosque aleatorio · desarrollo", f"{coma(modelo()['acierto']['desarrollo'])} %",
+                      help="El modelo real usa las 10.535 palabras, no 3 coordenadas.")
+            hist = px.histogram(mapa, x="distancia al plano", color="clase", color_discrete_map=COLOR_CLASE, barmode="overlay",
+                                nbins=70, opacity=0.6, category_orders={"clase": ["verdadera", "falsa"]})
+            hist.add_vline(x=0, line_color=TINTA, line_width=2)
+            ymax = 1.0
+            hist.add_annotation(x=0, y=ymax, yref="paper", xref="x", text="← lado «verdadera»   |   lado «falsa» →", showarrow=False,
+                                yshift=12, font=dict(size=12, color=TINTA))
+            hist.update_layout(title="¿Qué tan lejos del plano queda cada noticia?", yaxis_title="noticias",
+                               xaxis_title="distancia con signo al plano")
+            st.plotly_chart(estilo_figura(hist, 360), width="stretch")
+            mal = (mapa["clasificación"] == "mal").mean() * 100
+            st.markdown(
+                "<div class='nota'><b>Cómo leerlo.</b> El plano naranja es la frontera de una regresión logística ajustada en este mismo "
+                f"espacio de {dims} dimensiones, con el archivo de entrenamiento: b<sub>0</sub> + b·x = 0. De un lado el modelo dice "
+                "«verdadera», del otro «falsa». Los <b>círculos</b> quedan del lado correcto; las <b>X</b> del lado equivocado "
+                f"({coma(mal)} % de las noticias mostradas). La distancia al plano mide la seguridad: lejos = el modelo está seguro; "
+                "cerca de 0 = duda. Una X lejos del plano es un error cometido con confianza.<br><br>"
+                + ("Con ejes de PCA el plano separa poco: esos ejes se escogieron sin mirar la etiqueta y casi no traen información "
+                   "sobre la clase. Cambia a <b>ejes dirigidos</b> y el plano se vuelve casi perpendicular al eje que separa."
+                   if ejes == "PCA" else
+                   "Con ejes dirigidos, el plano es casi perpendicular al «eje que separa», y en 3 dimensiones logra casi lo mismo que "
+                   "con las 100 dimensiones. Aun así queda por debajo del bosque aleatorio, que usa las 10.535 palabras y no es lineal.")
+                + "</div>", unsafe_allow_html=True)
+        elif ejes == "PCA":
+            st.markdown(f"<div class='nota'>PCA sobre el espacio semántico de 100 dimensiones: los {dims} componentes mostrados explican el "
+                        f"{coma(esp['var'].sum() * 100)} % de la varianza. Colorea por <b>archivo</b> para ver el cambio de época: las noticias "
+                        "de prueba (2020-2021, con covid) se cargan hacia una región propia; con solo 3 coordenadas se distingue el "
+                        "archivo de prueba en el 88 % de los casos. Colorea por <b>clase</b> para ver que verdaderas y falsas "
+                        "se superponen. Activa el plano para ver cómo las separaría una regresión logística.</div>", unsafe_allow_html=True)
+        else:
+            st.markdown("<div class='nota'>El «eje que separa» es la dirección del espacio semántico que mejor distingue verdaderas de "
+                        "falsas (los coeficientes de una regresión logística). Los otros ejes resumen lo que queda. Colorea por clase: "
+                        "ahora sí se ven dos nubes, corridas a lado y lado del eje.</div>", unsafe_allow_html=True)
 
     # ------------------------------------------------------------ estilo
     with t6:
