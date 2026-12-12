@@ -9,6 +9,7 @@ Lee datos/corpus.csv.gz, que guarda la última celda del cuaderno p06_noticias_f
 a entrenar el mismo modelo con el mismo código (motor.py). No necesita nada más.
 """
 import html
+import importlib
 import re
 from pathlib import Path
 
@@ -19,6 +20,10 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import motor
+
+# Streamlit vuelve a correr este archivo en cada clic, pero Python no vuelve a importar motor.py:
+# tras subir un cambio a GitHub, el servidor seguiría usando la versión vieja. Se recarga siempre (es rápido).
+importlib.reload(motor)
 
 AQUI = Path(__file__).parent
 VERDADERA, FALSA, VERIFICAR, GRIS, TINTA = "#1F6F8B", "#C8102E", "#E09F3E", "#8A939E", "#1F2328"
