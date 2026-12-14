@@ -32,6 +32,23 @@ COLOR_ACCION = {"etiquetar": VERDADERA, "verificar": VERIFICAR, "bloquear": FALS
 ESCALA_CONNOTACION = [[0, VERDADERA], [0.5, "#E6E8EB"], [1, FALSA]]
 NOMBRE_ESPECIAL = {"numtoken": "[cifras]", "urltoken": "[enlaces]"}
 REPO = "https://github.com/sangarcialo/Especializacion_estadistica"
+POR_QUE_NO_BETO = """
+En el cuaderno también se probó **BETO**, un modelo de lenguaje (BERT) entrenado con unos 3.000 millones de palabras en español,
+ajustado con las noticias de entrenamiento (transfer learning).
+
+| Modelo | Desarrollo | Prueba (otra época) |
+|---|---|---|
+| Bosque aleatorio (este tablero) | 80,4 % | **71,9 %** |
+| BETO, ajuste fino | 86,3 % | 64,0 % |
+
+- **Generaliza peor.** Gana en desarrollo, que es de la misma época que el entrenamiento, pero en prueba (2020-2021, con covid) queda casi
+  8 puntos abajo (McNemar p = 0,003): dice «falsa» al 66 % de las noticias. Este tablero clasifica noticias de hoy, así que importa
+  la prueba.
+- **No se explica palabra por palabra.** La lectura animada y la cascada descomponen exactamente la probabilidad del bosque; BERT no tiene
+  una descomposición así de directa.
+- **Es pesado.** BETO ocupa unos 440 MB y necesita PyTorch: en Streamlit Cloud gratuito tardaría en arrancar y la memoria quedaría justa.
+- **La regla de decisión** (umbrales 0,40 y 0,575) se calibró con las probabilidades del bosque.
+"""
 
 st.set_page_config(page_title="Noticias falsas: explorar y clasificar", layout="wide")
 st.markdown("""
@@ -706,6 +723,9 @@ elif fase.startswith("2"):
                           "se parece más a": "—" if mv == mf else ("verdaderas" if abs(v - mv) < abs(v - mf) else "falsas")})
         st.dataframe(pd.DataFrame(filas), width="stretch", hide_index=True)
 
+        with st.expander("¿Por qué este tablero usa el bosque aleatorio y no BETO?"):
+            st.markdown(POR_QUE_NO_BETO)
+
         with st.expander("Antes de creerle al modelo"):
             st.markdown("- Aprendió de noticias de México y España de 2017 a 2021; con medios, países o temas distintos se equivoca más.\n"
                         "- Detecta **estilo**, no verifica hechos: una falsa bien redactada, con cifras y citas, puede pasar como verdadera.\n"
@@ -729,6 +749,9 @@ de desarrollo y medido una sola vez en prueba.
 1. **Qué recomiendo:** aplicar el bosque aleatorio con tres salidas: etiquetar si p < 0,40, mandar al verificador si 0,40 ≤ p < 0,575 y bloquear si p ≥ 0,575.
 2. **Por qué:** le gana a la regla del largo (71,9 % contra 63,8 % de exactitud en prueba) y baja el costo de 500 a 128 por cada 100 noticias.
 3. **Qué tan seguro estoy y qué lo cambiaría:** moderadamente: en prueba el acierto cae de 80,4 % a 71,9 % y el 39,7 % iría al verificador; reentrenar con noticias recientes verificadas lo cambiaría.
+
+**¿Por qué no BETO?**
+{POR_QUE_NO_BETO}
 
 Cuaderno, código y presentación: [{REPO.split('/', 3)[3]}]({REPO})
 
