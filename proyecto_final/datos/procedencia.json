@@ -1,0 +1,29 @@
+{
+  "fuente": "Posadas-Durán y colaboradores, Spanish Fake News Corpus",
+  "repositorio": "https://github.com/jpposadas/FakeNewsCorpusSpanish",
+  "commit": "732f4870abd8d3f5ab4956fd92b040a7913614e3",
+  "licencia": "CC BY 4.0",
+  "congelado_el": "2026-12-15T22:39:38+00:00",
+  "archivos": {
+    "entrenamiento": {
+      "archivo": "train.xlsx",
+      "url": "https://raw.githubusercontent.com/jpposadas/FakeNewsCorpusSpanish/732f4870abd8d3f5ab4956fd92b040a7913614e3/train.xlsx",
+      "sha256": "b091a8fa842ea4c2c9b9c28fe0ed28d6ed8da797ced282c5a4dcd71af2e3c67a",
+      "filas": 676
+    },
+    "desarrollo": {
+      "archivo": "development.xlsx",
+      "url": "https://raw.githubusercontent.com/jpposadas/FakeNewsCorpusSpanish/732f4870abd8d3f5ab4956fd92b040a7913614e3/development.xlsx",
+      "sha256": "5a894152170242cb07248d264157b4d3884d86ef42e5ba22e5a6a638787dce57",
+      "filas": 295
+    },
+    "prueba": {
+      "archivo": "test.xlsx",
+      "url": "https://raw.githubusercontent.com/jpposadas/FakeNewsCorpusSpanish/732f4870abd8d3f5ab4956fd92b040a7913614e3/test.xlsx",
+      "sha256": "11e38355804f86cfac3aeddcb78208cb175d369831f551f9d8fe49353c582763",
+      "filas": 572
+    }
+  },
+  "filas_total": 1543,
+  "md5_tabla": "2a4a35b3a7c1b384025bb40e6199607c"
+}
