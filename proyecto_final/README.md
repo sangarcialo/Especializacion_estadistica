@@ -3,7 +3,7 @@
 **Para:** jefa de verificación del medio · **De:** Santiago García · **Fecha:** 15 de diciembre de 2026
 **Proyecto final** · Taller en Ciencia de Datos y Aprendizaje Automático · Especialización en Estadística · UNAL Manizales
 
-**Tablero en vivo:** _(pegar aquí el enlace de share.streamlit.io)_
+**Tablero en vivo:** https://noticias-falsas.streamlit.app
 
 ## La decisión en tres frases
 

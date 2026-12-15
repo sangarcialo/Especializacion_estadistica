@@ -22,7 +22,7 @@ Tres cosas que me llevo:
 
 El tablero en Streamlit deja pegar el enlace de una noticia y ver, palabra por palabra, cómo se mueve la probabilidad.
 
-📊 Tablero: [enlace]
+📊 Tablero: https://noticias-falsas.streamlit.app
 💻 Código y cuaderno: https://github.com/sangarcialo/Especializacion_estadistica
 
 Gracias al profesor Carlos Manuel Orrego Franco por el acompañamiento.
